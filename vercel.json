@@ -1,0 +1,10 @@
+{
+  "$schema": "https://openapi.vercel.sh/vercel.json",
+  "framework": null,
+  "functions": {
+    "api/predict.py": {
+      "maxDuration": 30,
+      "excludeFiles": "{data/**,figures/**,results/**,public/**}"
+    }
+  }
+}

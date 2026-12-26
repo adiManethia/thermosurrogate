@@ -1,0 +1,187 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Heat flow, predicted by a graph neural network</title>
+<meta name="description" content="Move cooling channels in a heated plate and compare a graph neural network with a finite element simulation.">
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Crect width='16' height='16' fill='%23c8481c'/%3E%3Ccircle cx='9' cy='8' r='4' fill='%23edf1f2'/%3E%3C/svg%3E">
+<style>
+:root{--paper:#edf1f2;--panel:#fff;--ink:#15262d;--soft:#53666e;--line:#cbd5d8;--cool:#0a769f;--heat:#c8481c}
+*{box-sizing:border-box}
+body{margin:0;background:var(--paper);color:var(--ink);font:16px/1.5 "IBM Plex Sans","Segoe UI",system-ui,sans-serif}
+main{max-width:1180px;margin:0 auto;padding:32px 20px 48px}
+h1{font-size:clamp(1.6rem,3.4vw,2.3rem);line-height:1.15;margin:0 0 8px;letter-spacing:-.015em;text-wrap:balance}
+.lead{margin:0 0 24px;color:var(--soft);max-width:62ch}
+.work{display:grid;grid-template-columns:minmax(0,1fr) 280px;gap:28px;align-items:start}
+.plates{display:grid;gap:16px}
+figure{margin:0}
+figcaption{display:flex;justify-content:space-between;gap:12px;font-size:.9rem;margin-bottom:5px}
+figcaption b{font-weight:600}figcaption span{color:var(--soft)}
+.plate{position:relative;aspect-ratio:2/1;background:#000;border-left:7px solid var(--heat);touch-action:none}
+.plate canvas{position:absolute;inset:0;width:100%;height:100%;display:block;transition:opacity .15s}
+.plate svg{position:absolute;inset:0;width:100%;height:100%;overflow:visible}
+.stale canvas{opacity:.35}
+.ch{fill:var(--paper);stroke:var(--cool);stroke-width:.006}
+.grab{cursor:grab}.grab:active{cursor:grabbing}
+.grab:focus{outline:none}.grab:focus-visible,.grab.on{stroke-width:.013}
+.pair{display:grid;grid-template-columns:1fr 1fr;gap:16px}
+.time{display:flex;align-items:center;gap:14px}
+.time output{min-width:5.2em;font-variant-numeric:tabular-nums;font-size:.9rem;color:var(--soft)}
+button{font:inherit;color:var(--ink);background:var(--panel);border:1px solid var(--line);border-radius:6px;padding:7px 14px;min-height:40px;cursor:pointer}
+button:hover:not(:disabled){border-color:var(--cool)}button:disabled{opacity:.45;cursor:default}
+button:focus-visible,input:focus-visible{outline:2px solid var(--cool);outline-offset:2px}
+#play{min-width:78px}
+input[type=range]{width:100%;accent-color:var(--cool);height:24px;margin:0}
+aside{display:grid;gap:20px}
+fieldset{border:0;border-top:1px solid var(--line);padding:12px 0 0;margin:0;display:grid;gap:12px}
+legend{padding:0;font-weight:600;float:left;margin-bottom:2px}legend+*{clear:both}
+label{display:grid;font-size:.92rem}label span{display:flex;justify-content:space-between}
+label output{font-variant-numeric:tabular-nums;color:var(--soft)}
+.row{display:flex;gap:8px}.row button{flex:1}
+dl{display:grid;grid-template-columns:repeat(3,1fr);margin:4px 0 0;border-top:1px solid var(--line);padding-top:14px;gap:12px}
+dt{font-size:.85rem;color:var(--soft)}dd{margin:0;font-size:1.55rem;font-weight:600;font-variant-numeric:tabular-nums;letter-spacing:-.01em}
+#message{min-height:1.5em;margin:0;font-size:.92rem;color:var(--heat)}#message.info{color:var(--soft)}
+.scale{height:9px;margin-top:6px}.ends{display:flex;justify-content:space-between;font-size:.8rem;color:var(--soft)}
+.notes{margin-top:32px;border-top:1px solid var(--line);padding-top:18px;color:var(--soft);font-size:.94rem}
+.notes p{max-width:72ch;margin:0 0 10px}a{color:var(--cool)}
+@media(max-width:860px){.work{grid-template-columns:1fr}}
+@media(max-width:520px){.pair{grid-template-columns:1fr}dd{font-size:1.25rem}}
+</style>
+</head>
+<body>
+<main>
+<h1>Where does the heat go?</h1>
+<p class="lead">The left edge of this plate heats up while the channels cool it. Drag a channel: a graph neural network predicts the temperature over time, and a physics simulation checks it.</p>
+<div class="work">
+  <div class="plates" id="plates">
+    <figure><figcaption><b>Neural network</b><span>drag the channels</span></figcaption>
+      <div class="plate"><canvas id="gnn" width="600" height="300"></canvas><svg id="handles" viewBox="0 0 1 .5" role="group" aria-label="Cooling channels"></svg></div></figure>
+    <div class="time"><button id="play" type="button">Pause</button><input id="frame" type="range" min="0" max="30" value="30" aria-label="Time step"><output id="clock">t = 0.30</output></div>
+    <div class="pair">
+      <figure><figcaption><b>Physics simulation (FEM)</b></figcaption><div class="plate"><canvas id="fem" width="600" height="300"></canvas><svg class="holes" viewBox="0 0 1 .5" aria-hidden="true"></svg></div>
+        <canvas class="scale" id="heatscale" width="256" height="1" style="width:100%"></canvas><div class="ends"><span>0 (coolant)</span><span>1 (hottest)</span></div></figure>
+      <figure><figcaption><b>Difference</b></figcaption><div class="plate"><canvas id="diff" width="600" height="300"></canvas><svg class="holes" viewBox="0 0 1 .5" aria-hidden="true"></svg></div>
+        <canvas class="scale" id="diffscale" width="256" height="1" style="width:100%"></canvas><div class="ends"><span>0</span><span id="difftop">0.10</span></div></figure>
+    </div>
+    <dl><div><dt>Error, whole simulation</dt><dd id="error">–</dd></div><div><dt>Network, on this server</dt><dd id="tg">–</dd></div><div><dt>Accurate FEM</dt><dd id="tf">–</dd></div></dl>
+  </div>
+  <aside>
+    <p id="message" class="info" role="status">Calculating the first plate…</p>
+    <fieldset><legend>Channels</legend>
+      <label><span>Size of the selected channel <output id="o-r"></output></span><input id="r" type="range" min=".05" max=".09" step=".005"></label>
+      <div class="row"><button id="add" type="button">Add</button><button id="remove" type="button">Remove</button></div></fieldset>
+    <fieldset><legend>Physics</legend>
+      <label><span>Cooling strength (Bi) <output id="o-Bi"></output></span><input id="Bi" type="range" min="0" max="2" step=".05" value="1"></label>
+      <label><span>Conductivity rise (β) <output id="o-beta"></output></span><input id="beta" type="range" min="0" max="1.5" step=".1" value=".5"></label></fieldset>
+    <fieldset><legend>Heating of the left edge</legend>
+      <label><span>First level <output id="o-level1"></output></span><input id="level1" type="range" min=".5" max="1" step=".05" value=".7"></label>
+      <label><span>Second level <output id="o-level2"></output></span><input id="level2" type="range" min=".5" max="1" step=".05" value="1"></label>
+      <svg id="curve" viewBox="0 0 280 70" role="img" aria-label="Heating curve over time"><line x1="0" y1="66" x2="280" y2="66" stroke="var(--line)"/><polyline fill="none" stroke="var(--heat)" stroke-width="2.5"/><circle r="4.5" fill="var(--heat)"/></svg></fieldset>
+  </aside>
+</div>
+<div class="notes">
+  <p>The network learned from 160 simulations. On 20 test plates it never saw, the average error was 2.4% over three trained versions, and 3.3% for slot-shaped channels, a kind of shape missing from its training.</p>
+  <p>The times above are not a fair race. The FEM here takes small, accurate steps. With larger steps it is about six times faster, at 0.9% error.</p>
+  <p><a href="https://github.com/adiManethia/thermosurrogate">Code, theory and full results on GitHub</a></p>
+</div>
+</main>
+<script>
+const $=id=>document.getElementById(id), NS='http://www.w3.org/2000/svg', GAP=.05, W=600, H=300;
+const INFERNO=[[0,0,4],[31,12,72],[85,15,109],[136,34,106],[186,54,85],[227,89,51],[249,140,10],[249,201,50],[252,255,164]];
+const VIRIDIS=[[68,1,84],[71,45,123],[59,82,139],[44,114,142],[33,145,140],[40,174,128],[94,201,98],[173,220,48],[253,231,37]];
+const table=stops=>{const out=new Uint8Array(768);for(let i=0;i<256;i++){const p=i/255*8,k=Math.min(7,p|0),f=p-k;for(let c=0;c<3;c++)out[3*i+c]=stops[k][c]+(stops[k+1][c]-stops[k][c])*f}return out};
+const heat=table(INFERNO),cold=table(VIRIDIS);
+const channels=[[.30,.32,.08],[.62,.18,.07]];
+let selected=0,result=null,raster=null,playing=true,job=0,timer=0,top_=.1,lastTick=0;
+
+for(const [id,t] of [['heatscale',heat],['diffscale',cold]]){const c=$(id).getContext('2d'),im=c.createImageData(256,1);for(let i=0;i<256;i++)im.data.set([t[3*i],t[3*i+1],t[3*i+2],255],4*i);c.putImageData(im,0,0)}
+
+/* For every pixel: which triangle is it in, and how close to each corner? */
+function rasterise(nodes,tris){
+  const idx=new Int32Array(W*H*3).fill(-1),wt=new Float32Array(W*H*3);
+  for(const [a,b,c] of tris){
+    const [x1,y1]=nodes[a],[x2,y2]=nodes[b],[x3,y3]=nodes[c],d=(y2-y3)*(x1-x3)+(x3-x2)*(y1-y3);
+    const x0=Math.max(0,Math.floor(Math.min(x1,x2,x3)*W)-1),xe=Math.min(W-1,Math.ceil(Math.max(x1,x2,x3)*W)+1);
+    const lo=Math.max(0,Math.floor(H-Math.max(y1,y2,y3)*W)-1),hi=Math.min(H-1,Math.ceil(H-Math.min(y1,y2,y3)*W)+1);
+    for(let py=lo;py<=hi;py++)for(let px=x0;px<=xe;px++){
+      const x=(px+.5)/W,y=(H-py-.5)/W,u=((y2-y3)*(x-x3)+(x3-x2)*(y-y3))/d,v=((y3-y1)*(x-x3)+(x1-x3)*(y-y3))/d,w=1-u-v;
+      if(u>=-1e-3&&v>=-1e-3&&w>=-1e-3){const i=3*(py*W+px);idx[i]=a;idx[i+1]=b;idx[i+2]=c;wt[i]=u;wt[i+1]=v;wt[i+2]=w}
+    }}
+  return{idx,wt}}
+function paint(id,values,scale,colours){
+  const c=$(id).getContext('2d'),im=c.createImageData(W,H),{idx,wt}=raster;
+  for(let p=0;p<W*H;p++){const i=3*p;if(idx[i]<0)continue;
+    const v=values[idx[i]]*wt[i]+values[idx[i+1]]*wt[i+1]+values[idx[i+2]]*wt[i+2];
+    const k=3*Math.max(0,Math.min(255,Math.round(v*scale*255)));
+    im.data[4*p]=colours[k];im.data[4*p+1]=colours[k+1];im.data[4*p+2]=colours[k+2];im.data[4*p+3]=255}
+  c.putImageData(im,0,0)}
+function draw(){
+  const f=+$('frame').value;$('clock').textContent='t = '+(f/100).toFixed(2);
+  if(!result)return;
+  const g=result.gnn[f],e=result.fem[f];
+  paint('gnn',g,.001,heat);paint('fem',e,.001,heat);paint('diff',g.map((v,i)=>Math.abs(v-e[i])),.001/top_,cold);
+  const x=f/30*270+5,y=66-result.heating[f]*58;const dot=$('curve').querySelector('circle');dot.setAttribute('cx',x);dot.setAttribute('cy',y)}
+
+function drawChannels(){
+  const s=$('handles');
+  while(s.children.length>channels.length)s.lastChild.remove();
+  channels.forEach((c,i)=>{
+    let e=s.children[i];
+    if(!e){e=document.createElementNS(NS,'circle');e.setAttribute('tabindex','0');e.setAttribute('role','button');s.append(e);
+      e.addEventListener('pointerdown',ev=>{selected=i;e.setPointerCapture(ev.pointerId);drawChannels()});
+      e.addEventListener('pointermove',ev=>{if(!e.hasPointerCapture(ev.pointerId))return;const b=s.getBoundingClientRect();move(i,(ev.clientX-b.left)/b.width,(b.bottom-ev.clientY)/b.width)});
+      e.addEventListener('focus',()=>{selected=i;drawChannels()});
+      e.addEventListener('keydown',ev=>{const d={ArrowLeft:[-.01,0],ArrowRight:[.01,0],ArrowUp:[0,.01],ArrowDown:[0,-.01]}[ev.key];if(d){ev.preventDefault();move(i,channels[i][0]+d[0],channels[i][1]+d[1])}})}
+    e.setAttribute('class','ch grab'+(i===selected?' on':''));e.setAttribute('cx',c[0]);e.setAttribute('cy',.5-c[1]);e.setAttribute('r',c[2]);
+    e.setAttribute('aria-label',`Channel ${i+1}. Move it with the arrow keys.`)});
+  document.querySelectorAll('.holes').forEach(h=>h.innerHTML=channels.map(c=>`<circle class="ch" cx="${c[0]}" cy="${.5-c[1]}" r="${c[2]}"/>`).join(''));
+  $('r').value=channels[selected][2];$('o-r').textContent=channels[selected][2].toFixed(3);
+  $('add').disabled=channels.length>=3;$('remove').disabled=channels.length<=1}
+const fits=(c,i)=>Math.min(c[0],1-c[0],c[1],.5-c[1])>=c[2]+GAP-1e-9&&channels.every((o,j)=>j===i||Math.hypot(c[0]-o[0],c[1]-o[1])>=c[2]+o[2]+GAP-1e-9);
+function move(i,x,y){
+  const r=channels[i][2],m=r+GAP,n=[Math.min(1-m,Math.max(m,x)),Math.min(.5-m,Math.max(m,y)),r];
+  if(!fits(n,i)){say('Channels need some space between them.',false);return}
+  channels[i]=n;drawChannels();ask()}
+function say(text,info=true){$('message').textContent=text;$('message').className=info?'info':''}
+
+const Bi=()=>Math.min(100,Math.max(1,10**+$('Bi').value));
+function labels(){$('o-Bi').textContent=Bi()<10?Bi().toFixed(1):Bi().toFixed(0);$('o-beta').textContent=(+$('beta').value).toFixed(1);for(const k of['level1','level2'])$('o-'+k).textContent=(+$(k).value).toFixed(2)}
+function ask(){labels();$('plates').classList.add('stale');clearTimeout(timer);const mine=++job;timer=setTimeout(()=>run(mine),250)}
+async function run(mine){
+  say('Calculating…');
+  try{
+    const reply=await fetch('/api/predict',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({channels,Bi:Bi(),beta:+$('beta').value,level1:+$('level1').value,level2:+$('level2').value})});
+    const data=await reply.json().catch(()=>({}));
+    if(mine!==job)return;
+    if(!reply.ok)throw new Error(data.message||'The server could not calculate this plate. Please try again.');
+    result=data;raster=rasterise(data.nodes,data.tris);
+    let worst=0;data.gnn.forEach((row,f)=>row.forEach((v,i)=>{worst=Math.max(worst,Math.abs(v-data.fem[f][i]))}));
+    top_=Math.max(.02,Math.ceil(worst/10)/100);$('difftop').textContent=top_.toFixed(2);
+    $('error').textContent=data.error.toFixed(1)+'%';$('tg').textContent=Math.round(data.gnn_ms)+' ms';$('tf').textContent=Math.round(data.fem_ms)+' ms';
+    $('curve').querySelector('polyline').setAttribute('points',data.heating.map((v,f)=>`${f/30*270+5},${66-v*58}`).join(' '));
+    $('plates').classList.remove('stale');say('');draw()
+  }catch(e){if(mine===job)say(e instanceof TypeError?'No connection to the server. Please try again.':e.message,false)}}
+
+$('r').oninput=e=>{const c=channels[selected],r=+e.target.value,m=r+GAP,n=[Math.min(1-m,Math.max(m,c[0])),Math.min(.5-m,Math.max(m,c[1])),r];
+  if(!fits(n,selected)){say('There is no room for a larger channel here.',false);$('r').value=c[2];return}channels[selected]=n;drawChannels();ask()};
+$('add').onclick=()=>{for(let k=0;k<4000;k++){const c=[.1+.8*Math.random(),.1+.3*Math.random(),.05];if(fits(c,-1)){channels.push(c);selected=channels.length-1;drawChannels();ask();return}}say('There is no room for another channel.',false)};
+$('remove').onclick=()=>{channels.splice(selected,1);selected=0;drawChannels();ask()};
+for(const id of['Bi','beta','level1','level2'])$(id).oninput=ask;
+function play(on){playing=on;$('play').textContent=on?'Pause':'Play'}
+$('play').onclick=()=>play(!playing);
+$('frame').oninput=()=>{play(false);draw()};
+let hold=0;
+function tick(now){
+  if(playing&&result&&now-lastTick>110){
+    lastTick=now;const f=$('frame');
+    if(+f.value<30){f.value=+f.value+1;hold=10}       /* stay on the last picture for a second */
+    else if(hold>0)hold--;
+    else f.value=0;
+    draw()}
+  requestAnimationFrame(tick)}
+if(matchMedia('(prefers-reduced-motion: reduce)').matches)play(false);
+labels();drawChannels();requestAnimationFrame(tick);ask();
+</script>
+</body>
+</html>
